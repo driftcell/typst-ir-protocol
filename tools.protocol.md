@@ -2,12 +2,12 @@
 
 ## 1. Overview
 
-This specification defines the exact **Request**, **Unstructured `CallToolResult.content`** (rendered via **Askama** micro-templates for the LLM context, plus `ImageContent` for `doc_preview`), and **Structured `CallToolResult.structured_content`** (strongly typed JSON for the Host UI / Canvas) for all **9 MCP tools**.
+This specification defines the exact **Request**, **Unstructured `CallToolResult.content`** (rendered via **Askama** micro-templates for the LLM context, plus `ImageContent` for `doc_preview`), and **Structured `CallToolResult.structured_content`** (strongly typed JSON for the Host UI / Canvas) for all **10 MCP tools**.
 
 ### Token-Efficiency & Askama Rendering Rules
 1. **Zero-Echo Policy**: Mutating tools NEVER echo back the inserted/updated Markdown body in `content`; they return only `rev`, assigned `#id`s, and localized lint receipts.
 2. **No JSON in `content`**: `CallToolResult.content` MUST be rendered using Askama plain-text/Markdown templates (`ext = "txt"` or `.txt`/`.md` template files, where Askama defaults to `escape = "none"`)—never `serde_json::to_string`.
-3. **Askama-Verified Syntax**: Templates use standard Askama built-in filters (`| upper`, `| join(", ")`) and native Rust expressions (`{% if let Some(x) = opt %}`).
+3. **Askama-Verified Syntax**: Templates use standard Askama built-in filters (`| upper`, `| join(", ")`) and native Rust expressions (`{% if let Some(x) = opt %}`). On `LintItem`, declare `#[serde(default)] pub suggestions: Vec<String>` in the Rust Askama View Struct so `w.suggestions.is_empty()` compiles directly.
 4. **Host-Only `structured_content`**: Full `BlockNode[]` (including `refs`), `diff`, `outline_tree`, and `diagnostics` live exclusively in `structured_content`.
 5. **Tri-State Patch Semantics (`T | null | undefined`)**: On partial-update requests (`DocUpsertTableRequest`, `DocUpsertFigureRequest` with `id` set), `undefined` (omitted JSON key) preserves the stored value, whereas `null` explicitly clears the field (implemented in Rust via `Option<Option<T>>` with custom `serde` deserializer).
 
@@ -21,7 +21,7 @@ export interface LintItem {
   severity: "warn" | "error";
   code: string; // e.g., "UNRESOLVED_REF", "DUPLICATE_LABEL", "TABLE_COL_MISMATCH", "MISSING_ALT", "MATH_SYNTAX"
   message: string;
-  suggestions?: string[];
+  suggestions?: string[]; // Rust View Struct: `#[serde(default)] pub suggestions: Vec<String>`
 }
 
 export interface CompileDiagnostic {
@@ -35,7 +35,7 @@ export interface CompileDiagnostic {
 
 ---
 
-## 3. Tool Contracts (9 Orthogonal Tools)
+## 3. Tool Contracts (10 Orthogonal Tools)
 
 ### 3.1 `doc_get_outline`
 
@@ -191,15 +191,12 @@ export interface DocMutateBlocksStructured {
 **Request (Tri-State Patch Supported on Update)**
 ```ts
 export interface DocUpsertTableRequest {
-  /** FigureNode or bare TableNode ID when updating (bare tables upgrade in-place); omit to insert. */
   id?: string;
   after_id?: string | null;
   columns?: Array<string | number>;
   align?: Array<"left" | "center" | "right" | "auto">;
   header_columns?: number;
-  /** Required on creation; optional when `id` is provided. */
   headers?: TableCellInput[][];
-  /** Required on creation; optional when `id` is provided. */
   rows?: TableCellInput[][];
   footers?: TableCellInput[][] | null;
   repeat_footer?: boolean;
@@ -238,11 +235,8 @@ export interface DocUpsertTableStructured {
 export interface DocUpsertFigureRequest {
   id?: string;
   after_id?: string | null;
-  /** Required on creation; optional when `id` is provided. */
   asset_id?: string;
-  /** Required on creation (under PDF/UA-1); optional when `id` is provided. */
   alt?: string;
-  /** Required on creation; optional/erasable (`null`) when `id` is provided. */
   caption?: string | null;
   note?: string | null;
   source?: string | null;
@@ -314,7 +308,35 @@ export interface DocManageCitationsStructured {
 
 ---
 
-### 3.8 `doc_compile`
+### 3.8 `doc_rollback`
+
+**Request**
+```ts
+export interface DocRollbackRequest {
+  /** Target revision to restore. Defaults to `current_rev - 1` (single-step undo). */
+  target_rev?: number;
+}
+```
+
+**Unstructured `content` (Askama `.txt` Template)**
+```askama
+OK rev={{ revision }} | rolled back rev={{ from_rev }} -> target_rev={{ target_rev }} (reverted {{ reverted_ops }} ops)
+```
+
+**`structured_content`**
+```ts
+export interface DocRollbackStructured {
+  doc_id: string;
+  revision: number;      // Forward-moving new revision (from_rev + 1)
+  from_rev: number;
+  target_rev: number;
+  reverted_ops: number;
+}
+```
+
+---
+
+### 3.9 `doc_compile`
 
 **Request**
 ```ts
@@ -353,7 +375,7 @@ export interface DocCompileStructured {
 
 ---
 
-### 3.9 `doc_preview` (VLM Visual Introspection)
+### 3.10 `doc_preview` (VLM Visual Introspection)
 
 **Request**
 ```ts
@@ -373,12 +395,6 @@ PREVIEW rev={{ revision }} | mode={{ mode }} | dpi={{ dpi }} | {{ images.len() }
 - [{{ loop.index }}] page={{ img.page }}{% if let Some(nid) = img.node_id %} node=#{{ nid }}{% endif %} ({{ img.width_px }}x{{ img.height_px }})
 {%- endfor %}
 ```
-
-**Multi-Page Bounding-Box Cropping Rules**:
-- Reuses the shared `(doc_id, revision)` `PagedDocument` LRU cache.
-- Horizontal crop ALWAYS spans `0 .. page.width` so VLM detects right-margin overflows.
-- When `end.page == start.page`: crop `y_start - 16pt .. y_end + 16pt`.
-- When `end.page > start.page`, slice per page (capped at 6 total `ImageContent` items): start page `y_start - 16pt .. page.height`, middle pages `0 .. page.height`, end page `0 .. y_end + 16pt`.
 
 **`structured_content`**
 ```ts
