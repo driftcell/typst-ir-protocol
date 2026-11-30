@@ -72,7 +72,9 @@ export interface OutlineNode {
 Because standard `pulldown-cmark` does not natively attach `{#label}` after `$$ ... $$` or parse HTML directive comments, ingestion applies a **two-step AST post-processor**:
 
 1. **Display Math Label Extraction**: When `Event::End(TagEnd::Math(DisplayMath))` is immediately followed on the same line by a `Text` event matching `^\s*\{#([a-zA-Z_][a-zA-Z0-9_.:-]*)\}`, strip the suffix and assign `MathBlockNode.label`.
-2. **Directive Comment Parsing**: Single-line `Event::Html` matching `<!--\s*(toc|bibliography)\b(.*?)-->` is parsed by a strict `key=value` parser into `OutlineNode` or `BibliographyNode`.
+2. **Anchor vs. Directive HTML Comment Disambiguation**:
+   - `<!-- #<id> ([...])? -->`: Stored in the parser's **pending anchor register** and attached to the immediately following block.
+   - `<!--\s*(toc|bibliography)\b(.*?)-->`: Parsed by a strict `key=value` parser into an `OutlineNode` or `BibliographyNode`, **consuming** any pending anchor register cleanly (preventing double-comment collisions on `doc_read` → `replace` round-trips).
 3. **Non-Default Attribute Round-Trip (`meta_tag`)**: On `doc_read`, non-default block attributes serialize in `<!-- #id [k=v] -->` (e.g., `<!-- #code-03 [label=lst:cfg, caption="Config"] -->`, `<!-- #q-02 [attribution="Ada"] -->`) and are restored on `doc_mutate_blocks(op: "replace")`.
 
 | Markdown Syntax | Parsed `BlockNode` | Typst 0.15 Transpilation |
@@ -111,4 +113,4 @@ export interface DocMutateBlocksInput {
 ### Safety & Validation Invariants
 - **`replace` Range Safety**: Assert `sort_key(start_id) <= sort_key(end_id)` and (when `X-Base-Revision` is set) assert every block in `[start_id, end_id]` has `updated_rev <= base_revision`. Reject if any target block is a `FigureNode`.
 - **`move` Order & Cycle Safety**: Assert `after_id` is NOT in `target_ids`, and assign new `sort_key`s strictly in the order of `target_ids`.
-- **Universal `refs` + Math Lint**: Extract `@key`s across all nested items/lines and run the ~60-symbol math normalizer + `typst_syntax::parse_math` pre-check.
+- **Universal `refs` + Math Lint**: Extract `@key`s across all nested items/lines and run the single-pass `phf::Map` math normalizer + `typst_syntax::parse_math` pre-check.

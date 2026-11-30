@@ -91,25 +91,21 @@ Because a single document typically contains $10^2$–$10^3$ blocks and queries 
   3. Reject if any target block in the range is a `FigureNode` (`Use doc_upsert_table / doc_upsert_figure to update #<id>`).
 - **`move`**: Reject if `after_id` is in `target_ids`.
 
-### 4.3 Two-Phase `doc_compile` & Deep JSON Merge Patch (`target` / `meta` / `theme`)
-Because PostgreSQL `jsonb || jsonb` only performs a **shallow** top-level merge (which would wipe sibling keys inside `theme.typography` or `theme.page`), Phase-A MUST perform **RFC 7396 Deep Merge + `null` key stripping** (either in Rust after `SELECT ... FOR UPDATE` or via explicit sub-object merging in SQL):
+### 4.3 Two-Phase `doc_compile` & Strongly Typed Rust-Side Merge
+Because PostgreSQL `jsonb || jsonb` is shallow and `jsonb_strip_nulls` both inserts empty `{}` sub-objects and strips semantically meaningful `null` values (such as `theme.heading_numbering: null` meaning "explicitly unnumbered" vs. `undefined` meaning "inherit preset"), Phase-A MUST perform the **RFC 7396 / `PatchField<T>` merge in Rust** inside the `FOR UPDATE` transaction:
 
 1. **Phase A (Conditional Micro-Write Tx)**: Executed ONLY if `update_target`, `update_meta`, or `update_theme` is non-empty:
    ```sql
    BEGIN;
-   SELECT revision FROM documents WHERE doc_id = $1 AND tenant_id = $2 FOR UPDATE;
+   SELECT revision, target, meta, theme
+     FROM documents
+    WHERE doc_id = $1 AND tenant_id = $2
+      FOR UPDATE;
+   -- In Rust: deserialize into typed structs, apply PatchField<T> deep merge
+   -- (preserving explicit `heading_numbering: null`), then write back:
    UPDATE documents
-      SET target = jsonb_strip_nulls(target || COALESCE($3, '{}'::jsonb)),
-          meta   = jsonb_strip_nulls(meta   || COALESCE($4, '{}'::jsonb)),
-          theme  = jsonb_strip_nulls(
-                     theme || COALESCE($5, '{}'::jsonb) ||
-                     jsonb_build_object(
-                       'page',       COALESCE(theme->'page', '{}'::jsonb)       || COALESCE($5->'page', '{}'::jsonb),
-                       'typography', COALESCE(theme->'typography', '{}'::jsonb) || COALESCE($5->'typography', '{}'::jsonb)
-                     )
-                   ),
-          revision = revision + 1,
-          updated_at = now()
+      SET target = $3, meta = $4, theme = $5,
+          revision = revision + 1, updated_at = now()
     WHERE doc_id = $1 AND tenant_id = $2;
    COMMIT;
    ```

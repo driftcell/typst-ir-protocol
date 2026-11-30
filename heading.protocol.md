@@ -54,11 +54,11 @@ Agents author headings using standard ATX Markdown syntax via `doc_mutate_blocks
 
 ## 4. Transpilation Rules (`HeadingNode -> .typ`)
 
-`HeadingNode` transpiles to Typst's function form rather than `=` shorthand:
+`HeadingNode` transpiles to Typst's function form, placing `#metadata` preview markers **inside** the heading content so `<label>` attaches directly to `#heading(...)` and `sticky: true` widow/orphan protection remains intact:
 
 ```typst
-#heading(level: 2)[System Architecture] <sec:arch>
-#heading(level: 1, numbering: none, outlined: false)[Preface]
+#heading(level: 2)[#metadata("ir:start:#pine-04")System Architecture#metadata("ir:end:#pine-04")] <sec:arch>
+#heading(level: 1, numbering: none, outlined: false)[#metadata("ir:start:#oak-12")Preface#metadata("ir:end:#oak-12")]
 ```
 
 ---

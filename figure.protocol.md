@@ -62,13 +62,15 @@ To avoid polluting `#outline(target: figure)` while keeping `caption`, `note`, a
 2. **Pagination & Breakability Safety**:
    - `kind: "table"` MUST default to `breakable: true` so multi-page tables paginate cleanly with `table.header(repeat: true)` instead of overflowing a single page.
    - `kind: "image"` defaults to `breakable: false` so charts stay intact with their caption, note, and source.
-3. **Width-Matched Notes & Sources (Avoiding `1fr` `measure()` Convergence Bugs)**:
+3. **Preview Marker Placement (Floating Figures)**:
+   - `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` MUST be emitted **inside** `#ir-figure` around its content, never wrapping outside a floating `#figure(placement: top | bottom)`—ensuring `doc_preview` crops the actual floated page rather than the anchor paragraph page.
+4. **Width-Matched Notes & Sources (Avoiding `1fr` `measure()` Convergence Bugs)**:
    - The Transpiler emits a call to the theme's `#ir-figure(...)` helper macro:
      ```typst
      #ir-figure(
        kind: table,
        breakable: true,
-       full_width: true, // true when table has `fr` tracks or image width is "100%"
+       full_width: true,
        caption: [2026 Quarterly Revenue],
        note: [Note: Amounts in CNY millions; Q3 is unaudited.],
        source: [Source: Company Q3 2026 Report],
@@ -81,17 +83,16 @@ To avoid polluting `#outline(target: figure)` while keeping `caption`, `note`, a
      - **Fast Path (`full_width: true`)**: When `ImageBody.width == "100%"` or `TableNode.columns` contains `*fr` tracks, `#ir-figure` directly uses `width: 100%` without calling `measure(body)`.
      - **Measured Path (`full_width: false`)**: For fixed-width charts or pure-`auto` narrow tables, uses `context { let w = measure(body).width; ... }` so `note` and `source` align cleanly to the rendered width.
      - Guards `caption` with an `in-outline` state so `#outline(target: figure)` displays **only** `caption`.
-4. **Managed Asset Resolution & Vector Charts**:
-   - The server resolves `asset_id` from the tenant/document asset store into a sandboxed local file (`.svg`, `.pdf`, or `.png`) before compilation and emits `#image("<resolved_path>", width: 85%, alt: "...")`.
-   - `alt` MUST be emitted on `#image(..., alt: "...")` and **omitted** from `#figure(...)` (per Typst PDF/UA-1 rules).
-   - When `DocumentIR.target.standards` includes `"pdf/ua-1"`, missing `alt` or unknown `asset_id` returns an immediate validation error in `doc_upsert_figure`.
+5. **Managed Asset Resolution & String Escaping**:
+   - The server resolves `asset_id` into a sandboxed local file (`.svg`, `.pdf`, or `.png`) and emits `#image(typst_str_literal(path), width: 85%, alt: typst_str_literal(alt))`.
+   - `alt` MUST be emitted on `#image(..., alt: ...)` and **omitted** from `#figure(...)` (per Typst PDF/UA-1 rules).
 
 ---
 
 ## 4. Associated MCP Tools (`rmcp`)
 
-- `doc_upsert_figure`: `{ id?, after_id?, asset_id, alt, caption, note?, source?, label?, width?, placement?, breakable? }`
-- `doc_upsert_table`: `{ id?, after_id?, headers, rows, footers?, columns?, align?, header_columns?, caption?, note?, source?, label?, breakable? }`
+- `doc_upsert_figure`: `{ id?, after_id?, asset_id?, alt?, caption?, note?, source?, label?, width?, placement?, breakable? }` (`asset_id`, `alt`, `caption` required on creation; optional/tri-state when `id` is provided—see `tools.protocol.md` §3.6)
+- `doc_upsert_table`: `{ id?, after_id?, headers?, rows?, footers?, columns?, align?, header_columns?, caption?, note?, source?, label?, breakable? }` (`headers`, `rows` required on creation; optional/tri-state when `id` is provided—see `tools.protocol.md` §3.5)
 - **Read Representation (`doc_read` in Markdown mode)**:
   ```markdown
   <!-- #wave-88 [figure:image, asset_id=chart_01J9X, label=fig:rev, width=85%] -->
