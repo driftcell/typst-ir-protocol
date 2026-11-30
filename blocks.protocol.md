@@ -4,8 +4,6 @@
 
 This specification defines the remaining semantic `BlockNode` types declared in `document.protocol.md` (`ListNode`, `CodeBlockNode`, `MathBlockNode`, `QuoteNode`, `DividerNode`, `OutlineNode`) and the formal contract for **`doc_mutate_blocks`**.
 
-*(Note: `TypstRawEscapeNode` is intentionally omitted in `v1.2` to guarantee PDF/UA-1 structural compliance and sandbox safety.)*
-
 ---
 
 ## 2. Canonical Schemas (TypeScript)
@@ -15,25 +13,20 @@ export interface ListNode {
   id: string;
   type: "list";
   ordered: boolean;
-  /** Starting index for ordered lists. Defaults to `1`. */
   start?: number;
   items: ListItem[];
 }
 
 export interface ListItem {
-  /** Inline-formatted text (flat string, see paragraph.protocol.md). */
   content: string;
-  /** Optional nested sub-lists. */
   children?: ListNode[];
 }
 
 export interface CodeBlockNode {
   id: string;
   type: "code_block";
-  /** Language tag for syntax highlighting (e.g., "rust", "python", "sql"). */
   lang?: string;
   code: string;
-  /** Optional caption if wrapped in a listing figure. */
   caption?: string;
   label?: string;
 }
@@ -41,7 +34,7 @@ export interface CodeBlockNode {
 export interface MathBlockNode {
   id: string;
   type: "math_block";
-  /** Typst display math expression (validated at ingestion via `typst_syntax::parse_math`). */
+  /** Typst display math expression (normalized + validated via `typst_syntax::parse_math`). */
   content: string;
   /**
    * Optional label (e.g., "eq:loss").
@@ -53,11 +46,8 @@ export interface MathBlockNode {
 export interface QuoteNode {
   id: string;
   type: "quote";
-  /** Standard blockquote or semantic callout (from GFM alerts `> [!NOTE]`). */
   variant?: "quote" | "note" | "tip" | "warning" | "important";
-  /** Optional attribution for standard quotes (e.g., "Ada Lovelace"). */
   attribution?: string;
-  /** Inline-formatted paragraphs inside the quote/callout. */
   content: string[];
 }
 
@@ -71,14 +61,19 @@ export interface OutlineNode {
   type: "outline";
   title?: string | null;
   depth?: number;
-  /** Target element kind: headings (default), figures, or tables. */
   target?: "heading" | "figure" | "table";
 }
 ```
 
 ---
 
-## 3. Markdown Ingestion Rules (`pulldown-cmark`)
+## 3. Two-Step `pulldown-cmark` Ingestion & Zero-Loss Round-Trip
+
+Because standard `pulldown-cmark` does not natively attach `{#label}` after `$$ ... $$` or parse HTML directive comments, ingestion applies a **two-step AST post-processor**:
+
+1. **Display Math Label Extraction**: When `Event::End(TagEnd::Math(DisplayMath))` is immediately followed on the same line by a `Text` event matching `^\s*\{#([a-zA-Z_][a-zA-Z0-9_.:-]*)\}`, strip the suffix and assign `MathBlockNode.label`.
+2. **Directive Comment Parsing**: Single-line `Event::Html` matching `<!--\s*(toc|bibliography)\b(.*?)-->` is parsed by a strict `key=value` parser into `OutlineNode` or `BibliographyNode`.
+3. **Non-Default Attribute Round-Trip (`meta_tag`)**: On `doc_read`, non-default block attributes serialize in `<!-- #id [k=v] -->` (e.g., `<!-- #code-03 [label=lst:cfg, caption="Config"] -->`, `<!-- #q-02 [attribution="Ada"] -->`) and are restored on `doc_mutate_blocks(op: "replace")`.
 
 | Markdown Syntax | Parsed `BlockNode` | Typst 0.15 Transpilation |
 | :--- | :--- | :--- |
@@ -94,33 +89,19 @@ export interface OutlineNode {
 
 ## 4. Associated MCP Tool: `doc_mutate_blocks`
 
-Replaces fragmented insert/patch/delete/move tools with a single stream-oriented mutation contract:
-
 ```ts
 export interface DocMutateBlocksInput {
   op: "insert" | "replace" | "delete" | "move";
-  /**
-   * Anchor block ID for `insert` or `move`.
-   * - Omit or `undefined` on `insert`: appends to the end of the document.
-   * - `null`: inserts at the very beginning of the document (index 0).
-   */
+  /** Anchor for `insert` / `move`. Omit = append to end; `null` = prepend at index 0. */
   after_id?: string | null;
-  /**
-   * Target block IDs for `replace`, `delete`, or `move`:
-   * - `replace`: `[start_id]` (single block) or `[start_id, end_id]` (contiguous range).
-   * - `delete` / `move`: array of one or more block IDs.
-   */
+  /** `[start_id]` or `[start_id, end_id]` for `replace`; one or more IDs for `delete` / `move`. */
   target_ids?: string[];
-  /** Raw Markdown payload (required for `insert` and `replace`). */
+  /** Required for `insert` and `replace`. */
   markdown?: string;
 }
 ```
 
-### Immediate Lint Receipt (`CallToolResult.content`)
-
-Every `doc_mutate_blocks` call returns:
-1. **Assigned ID Mapping**: e.g., `Inserted 3 blocks after #oak-12: #pine-04 [H2], #jade-19 [P], #fern-08 [List]`.
-2. **Inline Lint Warnings** (non-blocking):
-   - Unresolved `@key`s with top-3 closest `label` or `citation` suggestions.
-   - Duplicate `label` collisions.
-   - `typst_syntax::parse_math` pre-check errors with Typst syntax hints.
+### Safety & Validation Invariants
+- **`replace` Range Safety**: Assert `sort_key(start_id) <= sort_key(end_id)` and (when `X-Base-Revision` is set) assert every block in `[start_id, end_id]` has `updated_rev <= base_revision`. Reject if any target block is a `FigureNode`.
+- **`move` Order & Cycle Safety**: Assert `after_id` is NOT in `target_ids`, and assign new `sort_key`s strictly in the order of `target_ids`.
+- **Universal `refs` + Math Lint**: Extract `@key`s across all nested items/lines and run the ~60-symbol math normalizer + `typst_syntax::parse_math` pre-check.

@@ -7,8 +7,8 @@ This specification defines the exact **Request**, **Unstructured `CallToolResult
 ### Token-Efficiency & Askama Rendering Rules
 1. **Zero-Echo Policy**: Mutating tools NEVER echo back the inserted/updated Markdown body in `content`; they return only `rev`, assigned `#id`s, and localized lint receipts.
 2. **No JSON in `content`**: `CallToolResult.content` MUST be rendered using Askama plain-text/Markdown templates (`ext = "txt"` or `.txt`/`.md` template files, where Askama defaults to `escape = "none"`)—never `serde_json::to_string`.
-3. **Askama-Verified Syntax**: Templates use standard Askama built-in filters (`| upper`, `| join(", ")`, `| indent(...)`) and native Rust expressions (`{% if let Some(x) = opt %}`) so they compile directly without custom filter boilerplate.
-4. **Host-Only `structured_content`**: Full `BlockNode[]` (including server-computed `refs`), `diff`, `outline_tree`, and `diagnostics` live exclusively in `structured_content` and are stripped before entering the LLM message history.
+3. **Askama-Verified Syntax**: Templates use standard Askama built-in filters (`| upper`, `| join(", ")`) and native Rust expressions (`{% if let Some(x) = opt %}`).
+4. **Host-Only `structured_content`**: Full `BlockNode[]` (including `refs`), `diff`, `outline_tree`, and `diagnostics` live exclusively in `structured_content`.
 
 ---
 
@@ -89,10 +89,9 @@ export interface DocGetOutlineStructured {
 **Request**
 ```ts
 export interface DocReadRequest {
-  section_id?: string;   // Heading ID; slices until next heading with level <= target.level
-  node_ids?: string[];   // Explicit block IDs (ignored if section_id is set)
-  /** Defaults to "markdown". Prefer omitting in Agent calls. */
-  format?: "markdown" | "json";
+  section_id?: string;
+  node_ids?: string[];
+  format?: "markdown" | "json"; // Default: "markdown"
 }
 ```
 
@@ -104,13 +103,14 @@ DOC rev={{ revision }} | showing {{ blocks.len() }} blocks
 {{ b.markdown }}
 {% endfor %}
 ```
+*(Note: `meta_tag` preserves non-default block attributes—e.g. `align=center`, `outlined=false, numbering=none`, `figure:table, cols=5, spans=true, use=doc_upsert_table`—for zero-loss round-trips.)*
 
 **`structured_content`**
 ```ts
 export interface DocReadStructured {
   doc_id: string;
   revision: number;
-  blocks: BlockNode[]; // Full IR nodes including internal `refs`
+  blocks: BlockNode[];
 }
 ```
 
@@ -121,8 +121,8 @@ export interface DocReadStructured {
 **Request**
 ```ts
 export interface DocSearchRequest {
-  query: string;        // Case-insensitive substring or trigram search across block payloads
-  limit?: number;       // Default: 10, max: 30
+  query: string;
+  limit?: number; // Default: 10, max: 30
 }
 ```
 
@@ -158,11 +158,8 @@ export interface DocSearchStructured {
 ```ts
 export interface DocMutateBlocksRequest {
   op: "insert" | "replace" | "delete" | "move";
-  /** Anchor for `insert` / `move`. Omit = append to end; `null` = prepend at index 0. */
   after_id?: string | null;
-  /** `[start_id]` or `[start_id, end_id]` for `replace`; one or more IDs for `delete` / `move`. */
   target_ids?: string[];
-  /** Required for `insert` and `replace`. */
   markdown?: string;
 }
 ```
@@ -194,13 +191,16 @@ export interface DocMutateBlocksStructured {
 **Request**
 ```ts
 export interface DocUpsertTableRequest {
-  id?: string; // FigureNode ID when updating; omit to insert
+  /** FigureNode or bare TableNode ID when updating (bare tables upgrade in-place); omit to insert. */
+  id?: string;
   after_id?: string | null;
   columns?: Array<string | number>;
   align?: Array<"left" | "center" | "right" | "auto">;
   header_columns?: number;
-  headers: TableCellInput[][]; // `string | TableCell`
-  rows: TableCellInput[][];
+  /** Required on creation; optional when `id` is provided for partial metadata/layout updates. */
+  headers?: TableCellInput[][];
+  /** Required on creation; optional when `id` is provided for partial metadata/layout updates. */
+  rows?: TableCellInput[][];
   footers?: TableCellInput[][];
   repeat_footer?: boolean;
   caption?: string;
@@ -236,16 +236,16 @@ export interface DocUpsertTableStructured {
 **Request**
 ```ts
 export interface DocUpsertFigureRequest {
-  id?: string; // FigureNode ID when updating; omit to insert
+  id?: string;
   after_id?: string | null;
   /** Managed SSR ECharts / system-generated asset ID. */
   asset_id: string;
-  alt: string;        // Required for PDF/UA-1
+  alt: string;
   caption: string;
   note?: string;
   source?: string;
   label?: string;
-  width?: string;     // Default: "100%"
+  width?: string;
   placement?: "inline" | "top" | "bottom";
   breakable?: boolean;
 }
@@ -355,22 +355,15 @@ export interface DocCompileStructured {
 **Request**
 ```ts
 export interface DocPreviewRequest {
-  /**
-   * 1. Block-level cropped preview (highest vision-token efficiency).
-   * Crops full page width (0..page.width) vertically around each node's bounding box (+16pt pad).
-   */
   node_ids?: string[];
-  /** 2. Section-level preview (renders pages spanned by the section). */
   section_id?: string;
-  /** 3. Whole-page preview (capped at 4 pages per call). */
   pages?: number[];
   /** Defaults to 150 for `node_ids` crops, 110 for whole pages. */
   dpi?: number;
 }
 ```
 
-**`CallToolResult.content` (`TextContent` + `ImageContent[]`)**
-Returns 1 Askama `.txt` header followed by `rmcp::model::Content::image(base64, "image/png")` items:
+**`CallToolResult.content` (`TextContent` + `ImageContent[]`, max 6 images per call)**
 ```askama
 PREVIEW rev={{ revision }} | mode={{ mode }} | dpi={{ dpi }} | {{ images.len() }} images (total_pages={{ total_pages }})
 {%- for img in images %}
@@ -378,9 +371,14 @@ PREVIEW rev={{ revision }} | mode={{ mode }} | dpi={{ dpi }} | {{ images.len() }
 {%- endfor %}
 ```
 
-**Implementation Notes**:
-- **Revision Cache**: Reuses cached `PagedDocument` for `(doc_id, revision)` so Agents can preview immediately after `doc_upsert_table` / `doc_upsert_figure` without calling `doc_compile` first.
-- **Full-Width Cropping**: Horizontal crop MUST span `0 .. page.width` so VLM can detect table/equation right-margin overflows.
+**Multi-Page Bounding-Box Cropping Rules**:
+- Reuses the shared `(doc_id, revision)` `PagedDocument` LRU cache.
+- Horizontal crop ALWAYS spans `0 .. page.width` so VLM detects right-margin overflows.
+- When `end.page == start.page`: crop `y_start - 16pt .. y_end + 16pt`.
+- When `end.page > start.page` (e.g., breakable multi-page tables/lists), slice per page (capped at 6 total `ImageContent` items):
+  - Start page: `y_start - 16pt .. page.height`
+  - Middle pages: `0 .. page.height`
+  - End page: `0 .. y_end + 16pt`
 
 **`structured_content`**
 ```ts

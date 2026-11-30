@@ -12,7 +12,7 @@ Agents MUST NOT author raw `#set` or `#show` rules inside `nodes`; all global st
 
 ```ts
 export interface DocumentIR {
-  ir_version: "1.2";
+  ir_version: "1.3";
   /** Monotonic optimistic-concurrency revision incremented on every mutation. */
   revision: number;
   target: {
@@ -89,52 +89,36 @@ export type BlockNode =
    - `meta.title` compiles to Typst's `#title()` element (and `#set document(title: ...)`).
    - `HeadingNode(level: 1)` MUST only represent top-level document sections, never the document title.
 3. **Immutable Node IDs**:
-   - Every node in `nodes` MUST have a unique `id` assigned by the server on creation.
-   - `id`s are tiktoken-aligned short identifiers (e.g., `oak-42`, `jade-19`).
-4. **Label & Citation Registry**:
-   - The server maintains an index of all declared `label`s across `nodes` and all citation keys in `DocumentIR.citations`.
-   - Any dangling `@key` in `nodes` MUST be surfaced immediately as a non-blocking lint warning in the mutating tool's `CallToolResult.content`, with closest candidate keys suggested.
+   - Every node in `nodes` MUST have a unique `id` assigned by the server on creation (`oak-42`, `jade-19`).
+4. **Cross-Table Label & Citation Namespace Isolation**:
+   - In Typst, `@key` resolves both block `<label>`s and bibliography `cite_key`s.
+   - Block `label`s SHOULD use reserved colon namespaces (`sec:*`, `fig:*`, `tbl:*`, `eq:*`, `lst:*`), and `cite_key`s MUST NOT use those reserved prefixes.
+   - Additionally, write validation MUST enforce cross-table uniqueness between `doc_blocks.label` and `doc_citations.cite_key` to prevent Typst duplicate-label compile failures.
 5. **Clean Agent Read Surface**:
-   - Server-computed fields (such as `refs` on `ParagraphNode` and `HeadingNode`) are omitted from Agent-facing read payloads to avoid Context Window bloat, and emitted only in `structured_content` for UI/validators.
+   - Server-computed fields (`refs`, `updated_rev`, `sort_key`) are omitted from Agent-facing read payloads and emitted only in `structured_content`.
 
 ---
 
 ## 4. Multi-Tenant SaaS & Stateless Streamable HTTP Scope (`rmcp`)
 
-In multi-tenant SaaS deployments (especially **Stateless Streamable HTTP** under MCP `2026-07-28` / `rmcp 3.x`, where no sticky `Mcp-Session-Id` state is kept in server memory):
-
 1. **Out-of-Band `DocScope` Binding (Zero LLM `doc_id` Params)**:
    - Tool schemas MUST NOT accept `doc_id` or `tenant_id` from the LLM.
-   - The HTTP gateway / middleware resolves an authenticated `DocScope`:
-     ```ts
-     export interface DocScope {
-       tenant_id: string;
-       doc_id: string;
-       actor_id: string;
-     }
-     ```
-   - Supported binding channels (in order of preference):
-     1. **Scoped Bearer JWT**: Claims embed `{ tenant_id, doc_id, actor_id }` against a single `POST /mcp` endpoint.
-     2. **URL Path Parameter**: `POST /mcp/docs/{doc_id}` paired with `Authorization: Bearer <token>` ACL verification.
-     3. **Internal Service Header**: `X-Doc-Id` header for trusted internal Agent runtimes.
-   - `rmcp` extracts `DocScope` inside tool handlers via `Extension<http::request::Parts>` (or `RequestContext<RoleServer>.extensions`).
+   - Resolved by HTTP gateway/middleware (`Scoped Bearer JWT`, `POST /mcp/docs/{doc_id}`, or `X-Doc-Id`) and extracted via `Extension<http::request::Parts>`.
 2. **Pre-Allocated ID + Idempotent Lazy Init**:
-   - For "start from blank document" flows, the Host pre-allocates a deterministic/ULID `doc_id` before launching the MCP connection.
-   - On the first tool call for an uninitialized `(tenant_id, doc_id)`, the server executes an idempotent lazy initialization (`INSERT ... ON CONFLICT DO NOTHING`) to create the empty `DocumentIR` (`revision: 0`).
-3. **Externalized Persistence & Document-Level Locking**:
-   - `DocumentIR` state MUST be persisted externally in PostgreSQL (`storage.protocol.md`) keyed by `(tenant_id, doc_id)` rather than held in process memory.
+   - On the first tool call for an uninitialized `(tenant_id, doc_id)`, the server executes `INSERT INTO documents (doc_id, tenant_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`.
+3. **Externalized Persistence**:
+   - State is persisted in PostgreSQL (`storage.protocol.md`), never in process memory.
 
 ---
 
-## 5. Transpilation Rules (`DocumentIR -> .typ`)
+## 5. Transpilation & Compliance Rules (`DocumentIR -> .typ`)
 
-1. Emit `#set document(title: ..., author: ..., date: ..., keywords: ...)` from `meta`.
-2. Emit template import and `#set` rules from `theme` (page geometry, fonts, `text(lang: meta.lang)`, `heading(numbering: ...)`).
-3. Emit `#title()` if `meta.title` is non-empty.
-4. Serialize `DocumentIR.citations` to Hayagriva YAML bytes (`#let __ir_bib_bytes = bytes("...")`) when non-empty.
-5. Iterate over `nodes`, emitting each node's `.typ` representation while recording a **Source Map** (`Array<{ node_id, start_line, end_line }>`). In `doc_preview` mode, inject zero-layout `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` markers for bounding-box cropping.
-6. If `DocumentIR.nodes` contains `@cite` references but no explicit `BibliographyNode`, auto-append a default `#bibliography(__ir_bib_bytes, style: ...)` at the end of the document.
-7. On Typst compiler errors or Typst 0.15 layout convergence warnings, map the `.typ` line number back to `node_id` before returning diagnostics to the Agent.
+1. **PDF/UA-1 Pre-Checks**: When `target.standards` includes `"pdf/ua-1"`, `doc_compile` MUST reject empty `meta.title` or `meta.lang` before invoking Typst.
+2. **Font & Missing-Glyph Guardrails**: Emit `text(lang: meta.lang, fallback: false)` (or surface missing-glyph compiler warnings mapped to `#node_id`) so missing CJK/system fonts never silently render tofu (`□`) while reporting success.
+3. Emit `#set document(...)`, theme `#set` rules, `#title()`, and `#let __ir_bib = bytes(...)` when citations exist.
+4. **Always-On Zero-Layout Preview Markers**: Always emit `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` around each block while recording the line-to-`node_id` Source Map. Because `#metadata` has zero layout impact, `doc_compile` and `doc_preview` safely share the same `(doc_id, revision)` `PagedDocument` LRU cache.
+5. Auto-append `#bibliography(__ir_bib, style: ...)` if `@cite`s exist without an explicit `BibliographyNode`.
+6. Map Typst compiler errors and layout convergence warnings back to `#node_id` via the Source Map.
 
 ---
 
