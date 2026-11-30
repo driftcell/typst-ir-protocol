@@ -30,13 +30,13 @@ CREATE TABLE doc_blocks (
     sort_key     TEXT COLLATE "C" NOT NULL,   -- Fractional index for O(1) ordering
     block_type   TEXT NOT NULL,               -- "heading" | "paragraph" | "table" | "figure" | ...
     label        TEXT,                        -- Optional unique semantic label (e.g., "sec:arch")
-    payload      JSONB NOT NULL,              -- Single-block fields (content, columns, caption, etc.)
+    payload      JSONB NOT NULL,              -- Single-block fields (content, columns, asset_id, etc.)
     refs         TEXT[] NOT NULL DEFAULT '{}',-- Extracted @key references for O(1) citation checks
     updated_rev  INTEGER NOT NULL DEFAULT 0,  -- Document revision when this block was last modified
     PRIMARY KEY (doc_id, id)
 );
 
--- Fast ordered document/section reads and outline projections
+-- Fast ordered document/section reads, outline projections, and full-text search
 CREATE INDEX idx_doc_blocks_order   ON doc_blocks (doc_id, sort_key COLLATE "C");
 CREATE INDEX idx_doc_blocks_outline ON doc_blocks (doc_id, sort_key COLLATE "C") WHERE block_type = 'heading';
 CREATE UNIQUE INDEX idx_doc_blocks_label ON doc_blocks (doc_id, label) WHERE label IS NOT NULL;
@@ -51,6 +51,8 @@ CREATE TABLE doc_citations (
     PRIMARY KEY (doc_id, cite_key)
 );
 ```
+
+*(Note: Managed SSR ECharts outputs referenced by `FigureNode.body.asset_id` are resolved via the platform's existing chart/artifact store keyed by `(tenant_id, doc_id, asset_id)` without requiring LLM file uploads.)*
 
 ---
 
@@ -101,8 +103,8 @@ When a Host runtime forwards `X-Base-Revision` (the `revision` from the Agent's 
     CONFLICT #jade-19: modified at rev=5; run doc_read(node_ids=["jade-19"]) first
     ```
 
-### 4.3 Non-Blocking `doc_compile` Snapshots
-`doc_compile` MUST NOT acquire `FOR UPDATE`. It reads a consistent snapshot in a short read-only transaction, releases the DB connection immediately, and runs Askama + Typst compilation out of transaction:
+### 4.3 Non-Blocking `doc_compile` & `doc_preview` Snapshots
+`doc_compile` and `doc_preview` MUST NOT acquire `FOR UPDATE`. They read a consistent snapshot in a short read-only transaction, release the DB connection immediately, and run Askama + Typst compilation (or reuse the `(doc_id, revision)` `PagedDocument` cache) out of transaction:
 
 ```sql
 BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -117,4 +119,5 @@ COMMIT;
 ## 5. Fast Queries Enabled by the Schema
 
 - **`doc_get_outline`**: Queries only `idx_doc_blocks_outline` (`WHERE block_type = 'heading'`), skipping all paragraph/table/figure payloads.
+- **`doc_search`**: Scans `doc_blocks.payload::text ILIKE $2` (optionally accelerated with a `pg_trgm` GIN index) ordered by `sort_key COLLATE "C"`, returning only `#node_id` and ~30-char snippets.
 - **`doc_manage_citations(op: "delete" | "prune")`**: Uses `idx_doc_blocks_refs` (`WHERE doc_id = $1 AND refs @> ARRAY[$2]`) to verify referential integrity in $O(1)$ index time without loading document text.

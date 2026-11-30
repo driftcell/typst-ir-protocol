@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-The `DocumentIR` is the top-level container for a single document. It strictly separates **document metadata** (`meta`), **declarative styling** (`theme`), **in-memory bibliography registry** (`citations`), and **ordered semantic content** (`nodes`).
+The `DocumentIR` is the top-level container for a single document. It strictly separates **document metadata** (`meta`), **declarative styling** (`theme`), **bibliography registry** (`citations`), and **ordered semantic content** (`nodes`).
 
 Agents MUST NOT author raw `#set` or `#show` rules inside `nodes`; all global styling is controlled declaratively through `theme`.
 
@@ -12,7 +12,7 @@ Agents MUST NOT author raw `#set` or `#show` rules inside `nodes`; all global st
 
 ```ts
 export interface DocumentIR {
-  ir_version: "1.1";
+  ir_version: "1.2";
   /** Monotonic optimistic-concurrency revision incremented on every mutation. */
   revision: number;
   target: {
@@ -22,7 +22,7 @@ export interface DocumentIR {
   meta: DocumentMeta;
   theme: DocumentTheme;
   /**
-   * In-memory Hayagriva citation registry keyed by citation key.
+   * Hayagriva citation registry keyed by citation key.
    * Managed via `doc_manage_citations`; rendered by `BibliographyNode` in `nodes`.
    */
   citations: Record<string, HayagrivaEntry>;
@@ -75,8 +75,7 @@ export type BlockNode =
   | QuoteNode
   | DividerNode
   | OutlineNode
-  | BibliographyNode
-  | TypstRawEscapeNode;
+  | BibliographyNode;
 ```
 
 ---
@@ -123,7 +122,7 @@ In multi-tenant SaaS deployments (especially **Stateless Streamable HTTP** under
    - For "start from blank document" flows, the Host pre-allocates a deterministic/ULID `doc_id` before launching the MCP connection.
    - On the first tool call for an uninitialized `(tenant_id, doc_id)`, the server executes an idempotent lazy initialization (`INSERT ... ON CONFLICT DO NOTHING`) to create the empty `DocumentIR` (`revision: 0`).
 3. **Externalized Persistence & Document-Level Locking**:
-   - `DocumentIR` state MUST be persisted externally (PostgreSQL / Redis) keyed by `(tenant_id, doc_id)` rather than held in process memory, with a per-document lock / `revision` check protecting concurrent writes.
+   - `DocumentIR` state MUST be persisted externally in PostgreSQL (`storage.protocol.md`) keyed by `(tenant_id, doc_id)` rather than held in process memory.
 
 ---
 
@@ -133,10 +132,7 @@ In multi-tenant SaaS deployments (especially **Stateless Streamable HTTP** under
 2. Emit template import and `#set` rules from `theme` (page geometry, fonts, `text(lang: meta.lang)`, `heading(numbering: ...)`).
 3. Emit `#title()` if `meta.title` is non-empty.
 4. Serialize `DocumentIR.citations` to Hayagriva YAML bytes (`#let __ir_bib_bytes = bytes("...")`) when non-empty.
-5. Iterate over `nodes`, emitting each node's `.typ` representation while recording a **Source Map**:
-   ```ts
-   Array<{ node_id: string; start_line: number; end_line: number }>
-   ```
+5. Iterate over `nodes`, emitting each node's `.typ` representation while recording a **Source Map** (`Array<{ node_id, start_line, end_line }>`). In `doc_preview` mode, inject zero-layout `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` markers for bounding-box cropping.
 6. If `DocumentIR.nodes` contains `@cite` references but no explicit `BibliographyNode`, auto-append a default `#bibliography(__ir_bib_bytes, style: ...)` at the end of the document.
 7. On Typst compiler errors or Typst 0.15 layout convergence warnings, map the `.typ` line number back to `node_id` before returning diagnostics to the Agent.
 
@@ -144,4 +140,4 @@ In multi-tenant SaaS deployments (especially **Stateless Streamable HTTP** under
 
 ## 6. Associated MCP Tools (`rmcp`)
 
-Full Request, Askama `content` templates, and `structured_content` schemas for all 7 tools are specified in [`tools.protocol.md`](./tools.protocol.md).
+Full Request, Askama `content` templates, `ImageContent` preview specs, and `structured_content` schemas for all 9 tools are specified in [`tools.protocol.md`](./tools.protocol.md).

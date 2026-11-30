@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-This specification defines the exact **Request**, **Unstructured `CallToolResult.content`** (rendered via **Askama** micro-templates for the LLM context), and **Structured `CallToolResult.structured_content`** (strongly typed JSON for the Host UI / Canvas) for all 7 MCP tools.
+This specification defines the exact **Request**, **Unstructured `CallToolResult.content`** (rendered via **Askama** micro-templates for the LLM context, plus `ImageContent` for `doc_preview`), and **Structured `CallToolResult.structured_content`** (strongly typed JSON for the Host UI / Canvas) for all **9 MCP tools**.
 
 ### Token-Efficiency & Askama Rendering Rules
 1. **Zero-Echo Policy**: Mutating tools NEVER echo back the inserted/updated Markdown body in `content`; they return only `rev`, assigned `#id`s, and localized lint receipts.
@@ -18,7 +18,7 @@ This specification defines the exact **Request**, **Unstructured `CallToolResult
 export interface LintItem {
   node_id: string;
   severity: "warn" | "error";
-  code: string; // e.g., "UNRESOLVED_REF", "DUPLICATE_LABEL", "TABLE_COL_MISMATCH", "MISSING_ALT"
+  code: string; // e.g., "UNRESOLVED_REF", "DUPLICATE_LABEL", "TABLE_COL_MISMATCH", "MISSING_ALT", "MATH_SYNTAX"
   message: string;
   suggestions?: string[];
 }
@@ -34,7 +34,7 @@ export interface CompileDiagnostic {
 
 ---
 
-## 3. Tool Contracts (7 Orthogonal Tools)
+## 3. Tool Contracts (9 Orthogonal Tools)
 
 ### 3.1 `doc_get_outline`
 
@@ -104,7 +104,6 @@ DOC rev={{ revision }} | showing {{ blocks.len() }} blocks
 {{ b.markdown }}
 {% endfor %}
 ```
-*(Note: `meta_tag` is emitted ONLY for non-prose blocks where Markdown alone omits metadata, e.g., `figure:image, label=fig:arch, width=85%` or `table, label=tbl:rev`.)*
 
 **`structured_content`**
 ```ts
@@ -117,7 +116,43 @@ export interface DocReadStructured {
 
 ---
 
-### 3.3 `doc_mutate_blocks`
+### 3.3 `doc_search`
+
+**Request**
+```ts
+export interface DocSearchRequest {
+  query: string;        // Case-insensitive substring or trigram search across block payloads
+  limit?: number;       // Default: 10, max: 30
+}
+```
+
+**Unstructured `content` (Askama `.txt` Template)**
+```askama
+SEARCH "{{ query }}" | {{ matches.len() }} hits (rev={{ revision }})
+{%- for m in matches %}
+- #{{ m.node_id }} [{{ m.block_type }}]{% if let Some(sec) = m.section_title %} in "{{ sec }}"{% endif %}: {{ m.snippet }}
+{%- endfor %}
+```
+
+**`structured_content`**
+```ts
+export interface DocSearchStructured {
+  doc_id: string;
+  revision: number;
+  query: string;
+  matches: Array<{
+    node_id: string;
+    block_type: string;
+    section_id?: string;
+    section_title?: string;
+    snippet: string;
+  }>;
+}
+```
+
+---
+
+### 3.4 `doc_mutate_blocks`
 
 **Request**
 ```ts
@@ -139,11 +174,6 @@ OK rev={{ revision }} | {{ op_summary }}
 {{ w.severity | upper }} #{{ w.node_id }}: {{ w.message }}{% if !w.suggestions.is_empty() %} -> try: {{ w.suggestions | join(", ") }}{% endif %}
 {%- endfor %}
 ```
-Example output:
-```text
-OK rev=4 | +3 blocks after #oak-12: #pine-04 [H2], #jade-19 [P], #fern-08 [List]
-WARN #jade-19: unresolved @vaswani2018 -> try: @vaswani2017, @vaswani2020
-```
 
 **`structured_content`**
 ```ts
@@ -159,7 +189,7 @@ export interface DocMutateBlocksStructured {
 
 ---
 
-### 3.4 `doc_upsert_table`
+### 3.5 `doc_upsert_table`
 
 **Request**
 ```ts
@@ -194,22 +224,22 @@ OK rev={{ revision }} | {{ action }} table #{{ id }}{% if let Some(lbl) = label 
 export interface DocUpsertTableStructured {
   doc_id: string;
   revision: number;
-  node: FigureNode; // Wrapping TableNode
+  node: FigureNode;
   lint: LintItem[];
 }
 ```
 
 ---
 
-### 3.5 `doc_upsert_figure`
+### 3.6 `doc_upsert_figure`
 
 **Request**
 ```ts
 export interface DocUpsertFigureRequest {
   id?: string; // FigureNode ID when updating; omit to insert
   after_id?: string | null;
-  src?: string;       // PNG, JPEG, SVG, or PDF
-  raw_typst?: string; // CeTZ / Typst raw diagram (mutually exclusive with `src`)
+  /** Managed SSR ECharts / system-generated asset ID. */
+  asset_id: string;
   alt: string;        // Required for PDF/UA-1
   caption: string;
   note?: string;
@@ -223,7 +253,7 @@ export interface DocUpsertFigureRequest {
 
 **Unstructured `content` (Askama `.txt` Template)**
 ```askama
-OK rev={{ revision }} | {{ action }} figure:{{ kind }} #{{ id }}{% if let Some(lbl) = label %} <{{ lbl }}>{% endif %}
+OK rev={{ revision }} | {{ action }} figure:image #{{ id }} (asset={{ asset_id }}){% if let Some(lbl) = label %} <{{ lbl }}>{% endif %}
 {%- for w in lint %}
 {{ w.severity | upper }} #{{ w.node_id }}: {{ w.message }}
 {%- endfor %}
@@ -241,7 +271,7 @@ export interface DocUpsertFigureStructured {
 
 ---
 
-### 3.6 `doc_manage_citations`
+### 3.7 `doc_manage_citations`
 
 **Request**
 ```ts
@@ -282,7 +312,7 @@ export interface DocManageCitationsStructured {
 
 ---
 
-### 3.7 `doc_compile`
+### 3.8 `doc_compile`
 
 **Request**
 ```ts
@@ -315,5 +345,55 @@ export interface DocCompileStructured {
   artifact_uri?: string;
   pages?: number;
   diagnostics: CompileDiagnostic[];
+}
+```
+
+---
+
+### 3.9 `doc_preview` (VLM Visual Introspection)
+
+**Request**
+```ts
+export interface DocPreviewRequest {
+  /**
+   * 1. Block-level cropped preview (highest vision-token efficiency).
+   * Crops full page width (0..page.width) vertically around each node's bounding box (+16pt pad).
+   */
+  node_ids?: string[];
+  /** 2. Section-level preview (renders pages spanned by the section). */
+  section_id?: string;
+  /** 3. Whole-page preview (capped at 4 pages per call). */
+  pages?: number[];
+  /** Defaults to 150 for `node_ids` crops, 110 for whole pages. */
+  dpi?: number;
+}
+```
+
+**`CallToolResult.content` (`TextContent` + `ImageContent[]`)**
+Returns 1 Askama `.txt` header followed by `rmcp::model::Content::image(base64, "image/png")` items:
+```askama
+PREVIEW rev={{ revision }} | mode={{ mode }} | dpi={{ dpi }} | {{ images.len() }} images (total_pages={{ total_pages }})
+{%- for img in images %}
+- [{{ loop.index }}] page={{ img.page }}{% if let Some(nid) = img.node_id %} node=#{{ nid }}{% endif %} ({{ img.width_px }}x{{ img.height_px }})
+{%- endfor %}
+```
+
+**Implementation Notes**:
+- **Revision Cache**: Reuses cached `PagedDocument` for `(doc_id, revision)` so Agents can preview immediately after `doc_upsert_table` / `doc_upsert_figure` without calling `doc_compile` first.
+- **Full-Width Cropping**: Horizontal crop MUST span `0 .. page.width` so VLM can detect table/equation right-margin overflows.
+
+**`structured_content`**
+```ts
+export interface DocPreviewStructured {
+  doc_id: string;
+  revision: number;
+  total_pages: number;
+  dpi: number;
+  regions: Array<{
+    page: number;
+    node_id?: string;
+    width_px: number;
+    height_px: number;
+  }>;
 }
 ```

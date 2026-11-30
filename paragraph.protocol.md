@@ -49,10 +49,15 @@ Agents write standard Markdown inline syntax inside `content` (parsed via `pulld
 | Inline Code | `` `code` `` | `` #raw("code") `` | Escapes `#`, `$`, `*`, `\` safely |
 | Strikethrough | `~~text~~` | `#strike[text]` | — |
 | Hyperlink | `[label](https://...)` | `#link("https://...")[label]` | — |
-| Inline Math | `$E = m c^2$` | `$E = m c^2$` | Must follow Typst math syntax (or server-converted via `mitex`) |
+| Inline Math | `$E = m c^2$` | `$E = m c^2$` | Validated at ingestion via `typst_syntax::parse_math` |
 | Inline Footnote | `^[footnote text]` | `#footnote[footnote text]` | Avoids polluting `citations` with explanatory remarks |
 | Cross-ref / Citation | `@key` / `@key[p. 42]` | `@key` / `@key[p. 42]` | Falls back to `#cite(label("key"))` if `key` contains `/` |
 | Prose / Year / Author Cite | `@key!prose` / `@key!year` / `@key!author` | `#cite(<key>, form: "prose" \| "year" \| "author")` | Enables natural author-year prose (e.g., `@moe2025!author (@moe2025!year)`) |
+
+### Math Dialect Validation (`typst_syntax::parse_math`)
+Rather than embedding Wasm LaTeX plugins (`mitex`) at compile time, the ingestion pipeline:
+1. Applies lightweight normalization for high-frequency LaTeX slip-ups (`\times` → `times`, `\approx` → `approx`, `\leq`/`\geq` → `<=`/`>=`, `\cdot` → `dot`, `\%` → `%`).
+2. Runs `typst_syntax::parse_math` in microseconds on every `$ ... $` span. Any syntax error or unsupported LaTeX macro (e.g., `\frac`, `\mathbb`) is surfaced immediately in the mutating tool's lint receipt with a Typst syntax hint.
 
 ### Why `#strong[...]` / `#emph[...]` in `.typ` Output?
 Typst's native `*...*` and `_..._` shorthands only work at word boundaries (e.g., `*eng*lish` fails, and unspaced CJK characters can misparse). Emitting `#strong[...]` and `#emph[...]` guarantees 100% deterministic compilation regardless of surrounding characters, while keeping the Agent's Markdown surface clean.

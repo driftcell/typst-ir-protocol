@@ -2,7 +2,9 @@
 
 ## 1. Overview
 
-This specification defines the remaining semantic `BlockNode` types declared in `document.protocol.md` (`ListNode`, `CodeBlockNode`, `MathBlockNode`, `QuoteNode`, `DividerNode`, `OutlineNode`, `TypstRawEscapeNode`) and the formal contract for **`doc_mutate_blocks`**.
+This specification defines the remaining semantic `BlockNode` types declared in `document.protocol.md` (`ListNode`, `CodeBlockNode`, `MathBlockNode`, `QuoteNode`, `DividerNode`, `OutlineNode`) and the formal contract for **`doc_mutate_blocks`**.
+
+*(Note: `TypstRawEscapeNode` is intentionally omitted in `v1.2` to guarantee PDF/UA-1 structural compliance and sandbox safety.)*
 
 ---
 
@@ -39,7 +41,7 @@ export interface CodeBlockNode {
 export interface MathBlockNode {
   id: string;
   type: "math_block";
-  /** Typst display math expression (or server-converted via `mitex`). */
+  /** Typst display math expression (validated at ingestion via `typst_syntax::parse_math`). */
   content: string;
   /**
    * Optional label (e.g., "eq:loss").
@@ -71,13 +73,6 @@ export interface OutlineNode {
   depth?: number;
   /** Target element kind: headings (default), figures, or tables. */
   target?: "heading" | "figure" | "table";
-}
-
-export interface TypstRawEscapeNode {
-  id: string;
-  type: "typst_raw";
-  /** Restricted raw Typst block (disabled in strict mode unless allowlisted). */
-  code: string;
 }
 ```
 
@@ -128,4 +123,4 @@ Every `doc_mutate_blocks` call returns:
 2. **Inline Lint Warnings** (non-blocking):
    - Unresolved `@key`s with top-3 closest `label` or `citation` suggestions.
    - Duplicate `label` collisions.
-   - Math syntax pre-check errors (e.g., unconverted LaTeX macros when `mitex` fallback is disabled).
+   - `typst_syntax::parse_math` pre-check errors with Typst syntax hints.
