@@ -9,6 +9,7 @@ This specification defines the exact **Request**, **Unstructured `CallToolResult
 2. **No JSON in `content`**: `CallToolResult.content` MUST be rendered using Askama plain-text/Markdown templates (`ext = "txt"` or `.txt`/`.md` template files, where Askama defaults to `escape = "none"`)—never `serde_json::to_string`.
 3. **Askama-Verified Syntax**: Templates use standard Askama built-in filters (`| upper`, `| join(", ")`) and native Rust expressions (`{% if let Some(x) = opt %}`).
 4. **Host-Only `structured_content`**: Full `BlockNode[]` (including `refs`), `diff`, `outline_tree`, and `diagnostics` live exclusively in `structured_content`.
+5. **Tri-State Patch Semantics (`T | null | undefined`)**: On partial-update requests (`DocUpsertTableRequest`, `DocUpsertFigureRequest` with `id` set), `undefined` (omitted JSON key) preserves the stored value, whereas `null` explicitly clears the field (implemented in Rust via `Option<Option<T>>` with custom `serde` deserializer).
 
 ---
 
@@ -103,7 +104,6 @@ DOC rev={{ revision }} | showing {{ blocks.len() }} blocks
 {{ b.markdown }}
 {% endfor %}
 ```
-*(Note: `meta_tag` preserves non-default block attributes—e.g. `align=center`, `outlined=false, numbering=none`, `figure:table, cols=5, spans=true, use=doc_upsert_table`—for zero-loss round-trips.)*
 
 **`structured_content`**
 ```ts
@@ -188,7 +188,7 @@ export interface DocMutateBlocksStructured {
 
 ### 3.5 `doc_upsert_table`
 
-**Request**
+**Request (Tri-State Patch Supported on Update)**
 ```ts
 export interface DocUpsertTableRequest {
   /** FigureNode or bare TableNode ID when updating (bare tables upgrade in-place); omit to insert. */
@@ -197,16 +197,16 @@ export interface DocUpsertTableRequest {
   columns?: Array<string | number>;
   align?: Array<"left" | "center" | "right" | "auto">;
   header_columns?: number;
-  /** Required on creation; optional when `id` is provided for partial metadata/layout updates. */
+  /** Required on creation; optional when `id` is provided. */
   headers?: TableCellInput[][];
-  /** Required on creation; optional when `id` is provided for partial metadata/layout updates. */
+  /** Required on creation; optional when `id` is provided. */
   rows?: TableCellInput[][];
-  footers?: TableCellInput[][];
+  footers?: TableCellInput[][] | null;
   repeat_footer?: boolean;
-  caption?: string;
-  note?: string;
-  source?: string;
-  label?: string;
+  caption?: string | null;
+  note?: string | null;
+  source?: string | null;
+  label?: string | null;
   breakable?: boolean;
 }
 ```
@@ -233,18 +233,20 @@ export interface DocUpsertTableStructured {
 
 ### 3.6 `doc_upsert_figure`
 
-**Request**
+**Request (Tri-State Patch Supported on Update)**
 ```ts
 export interface DocUpsertFigureRequest {
   id?: string;
   after_id?: string | null;
-  /** Managed SSR ECharts / system-generated asset ID. */
-  asset_id: string;
-  alt: string;
-  caption: string;
-  note?: string;
-  source?: string;
-  label?: string;
+  /** Required on creation; optional when `id` is provided. */
+  asset_id?: string;
+  /** Required on creation (under PDF/UA-1); optional when `id` is provided. */
+  alt?: string;
+  /** Required on creation; optional/erasable (`null`) when `id` is provided. */
+  caption?: string | null;
+  note?: string | null;
+  source?: string | null;
+  label?: string | null;
   width?: string;
   placement?: "inline" | "top" | "bottom";
   breakable?: boolean;
@@ -318,6 +320,7 @@ export interface DocManageCitationsStructured {
 ```ts
 export interface DocCompileRequest {
   format?: "pdf" | "html" | "svg";
+  update_target?: Partial<DocumentIR["target"]>;
   update_meta?: Partial<DocumentMeta>;
   update_theme?: Partial<DocumentTheme>;
 }
@@ -375,10 +378,7 @@ PREVIEW rev={{ revision }} | mode={{ mode }} | dpi={{ dpi }} | {{ images.len() }
 - Reuses the shared `(doc_id, revision)` `PagedDocument` LRU cache.
 - Horizontal crop ALWAYS spans `0 .. page.width` so VLM detects right-margin overflows.
 - When `end.page == start.page`: crop `y_start - 16pt .. y_end + 16pt`.
-- When `end.page > start.page` (e.g., breakable multi-page tables/lists), slice per page (capped at 6 total `ImageContent` items):
-  - Start page: `y_start - 16pt .. page.height`
-  - Middle pages: `0 .. page.height`
-  - End page: `0 .. y_end + 16pt`
+- When `end.page > start.page`, slice per page (capped at 6 total `ImageContent` items): start page `y_start - 16pt .. page.height`, middle pages `0 .. page.height`, end page `0 .. y_end + 16pt`.
 
 **`structured_content`**
 ```ts

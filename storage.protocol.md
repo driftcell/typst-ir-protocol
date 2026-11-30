@@ -52,8 +52,11 @@ CREATE TABLE doc_citations (
 ```
 
 ### Universal `refs` Extraction & Cross-Table Uniqueness
-1. **Universal `refs` Scanning**: Before persisting ANY block into `doc_blocks`, the ingestion layer MUST scan **all** rich-text strings in that block—including `ParagraphNode.content`, `HeadingNode.content`, `TableCell.content`, `FigureNode.caption`/`note`/`source`, `ListItem.content`, and `QuoteNode.content`—and store deduplicated `@key`s in `doc_blocks.refs`. This ensures `doc_manage_citations(op: "delete" | "prune")` never deletes a citation used inside a table, caption, or list.
+1. **Universal `refs` Scanning**: Before persisting ANY block into `doc_blocks`, the ingestion layer MUST scan **all** rich-text strings in that block—including `ParagraphNode.content`, `HeadingNode.content`, `TableCell.content`, `FigureNode.caption`/`note`/`source`, `ListItem.content`, and `QuoteNode.content`—and store deduplicated `@key`s in `doc_blocks.refs`.
 2. **Cross-Table Label/Citation Mutual Exclusion**: Every write to `doc_blocks.label` MUST verify no matching `cite_key` exists in `doc_citations`, and every write to `doc_citations.cite_key` MUST verify no matching `label` exists in `doc_blocks`.
+
+### `doc_search` Strategy (Mixed CJK / English)
+Because a single document typically contains $10^2$–$10^3$ blocks and queries are strictly scoped by `WHERE doc_id = $1` (scanning only a few hundred rows via `idx_doc_blocks_order`), `doc_search` uses case-insensitive substring matching (`payload::text ILIKE '%' || $2 || '%'`) plus regex word-boundary scoring in Rust—avoiding external CJK tokenizer plugins (`to_tsvector('simple', ...)` fails on Chinese). If a deployment scales beyond 10k blocks per doc, an optional `pg_trgm` GIN index on `payload::text` may be added.
 
 ---
 
@@ -84,20 +87,30 @@ CREATE TABLE doc_citations (
 ### 4.2 Range & Node-Level Conflict Detection (`replace` / `delete` / `move`)
 - **`replace [start_id, end_id]`**:
   1. Assert `sort_key(start_id) <= sort_key(end_id)`.
-  2. When `X-Base-Revision` is provided, assert **every** block in `sort_key BETWEEN start_key AND end_key` has `updated_rev <= base_revision` (preventing silent deletion of blocks inserted concurrently inside the range).
+  2. When `X-Base-Revision` is provided, assert **every** block in `sort_key BETWEEN start_key AND end_key` has `updated_rev <= base_revision`.
   3. Reject if any target block in the range is a `FigureNode` (`Use doc_upsert_table / doc_upsert_figure to update #<id>`).
 - **`move`**: Reject if `after_id` is in `target_ids`.
 
-### 4.3 Two-Phase `doc_compile` & `doc_preview` Cache Sharing
-Because `doc_compile` accepts optional `update_meta` / `update_theme`, it MUST split into two phases so `REPEATABLE READ READ ONLY` never attempts an `UPDATE` or pollutes the `(doc_id, revision)` cache:
+### 4.3 Two-Phase `doc_compile` & Deep JSON Merge Patch (`target` / `meta` / `theme`)
+Because PostgreSQL `jsonb || jsonb` only performs a **shallow** top-level merge (which would wipe sibling keys inside `theme.typography` or `theme.page`), Phase-A MUST perform **RFC 7396 Deep Merge + `null` key stripping** (either in Rust after `SELECT ... FOR UPDATE` or via explicit sub-object merging in SQL):
 
-1. **Phase A (Conditional Micro-Write Tx)**: Executed ONLY if `update_meta` or `update_theme` is non-empty:
+1. **Phase A (Conditional Micro-Write Tx)**: Executed ONLY if `update_target`, `update_meta`, or `update_theme` is non-empty:
    ```sql
    BEGIN;
    SELECT revision FROM documents WHERE doc_id = $1 AND tenant_id = $2 FOR UPDATE;
    UPDATE documents
-      SET meta = meta || $3, theme = theme || $4, revision = revision + 1, updated_at = now()
-    WHERE doc_id = $1;
+      SET target = jsonb_strip_nulls(target || COALESCE($3, '{}'::jsonb)),
+          meta   = jsonb_strip_nulls(meta   || COALESCE($4, '{}'::jsonb)),
+          theme  = jsonb_strip_nulls(
+                     theme || COALESCE($5, '{}'::jsonb) ||
+                     jsonb_build_object(
+                       'page',       COALESCE(theme->'page', '{}'::jsonb)       || COALESCE($5->'page', '{}'::jsonb),
+                       'typography', COALESCE(theme->'typography', '{}'::jsonb) || COALESCE($5->'typography', '{}'::jsonb)
+                     )
+                   ),
+          revision = revision + 1,
+          updated_at = now()
+    WHERE doc_id = $1 AND tenant_id = $2;
    COMMIT;
    ```
 2. **Phase B (Lock-Free Snapshot Compile)**:
@@ -108,4 +121,4 @@ Because `doc_compile` accepts optional `update_meta` / `update_theme`, it MUST s
    SELECT cite_key, entry FROM doc_citations WHERE doc_id = $1 ORDER BY cite_key ASC;
    COMMIT;
    ```
-3. **Shared `PagedDocument` LRU Cache**: Cache compiled `PagedDocument` keyed by `(doc_id, revision)` with a bounded capacity (e.g., `max_entries = 32` or byte-budget eviction). Because `#metadata("ir:start/end:#<id>")` markers are always emitted, `doc_compile` and `doc_preview` share the exact same cache entry.
+3. **Shared `PagedDocument` LRU Cache**: Cache compiled `PagedDocument` keyed by `(doc_id, revision)` with bounded capacity (e.g., `max_entries = 32` or byte-budget eviction). Because `update_target` also bumps `revision`, PDF/UA-1 vs. standard PDF caches never collide (HTML export uses Typst's `HtmlDocument` pipeline and bypasses `PagedDocument` cache).

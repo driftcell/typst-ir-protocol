@@ -1,4 +1,4 @@
-# Typst Agent IR Protocol (`v1.3`)
+# Typst Agent IR Protocol (`v1.3.1` — Implementation-Ready Baseline)
 
 This specification defines the **Intermediate Representation (IR)** and **MCP Tool Contract** for an AI-Agent-driven document authoring system that compiles deterministically to **Typst 0.15.x** (targeting PDF/UA-1, PDF/A-2a, HTML/MathML, and SVG).
 
@@ -12,12 +12,12 @@ This specification defines the **Intermediate Representation (IR)** and **MCP To
    - `CallToolResult.structured_content`: Returns full strongly typed JSON payloads (`revision`, IR diffs, `BlockNode[]` with `refs`, outline trees, mapped diagnostics) for the host UI, preview canvas, and validators.
 3. **Stateless Multi-Tenant Isolation (`DocScope`) & Two-Phase Lock Semantics**:
    - Tools never accept `doc_id` or `tenant_id` from the LLM. Under Stateless Streamable HTTP (`rmcp 3.x`), `DocScope` is bound out-of-band via `http::request::Parts` (Scoped JWT, Path `/mcp/docs/{doc_id}`, or `X-Doc-Id`) with idempotent Lazy Init.
-   - Concurrent writes serialize via `SELECT ... FOR UPDATE` on `documents` plus range/node-level `updated_rev` conflict detection; `doc_compile` splits conditional `update_meta`/`update_theme` into a microsecond Phase-A write tx before running Phase-B lock-free `REPEATABLE READ` snapshot compilation.
+   - Concurrent writes serialize via `SELECT ... FOR UPDATE` on `documents` plus range/node-level `updated_rev` conflict detection; `doc_compile` splits conditional `update_target`/`update_meta`/`update_theme` (deep JSON Merge Patch) into a microsecond Phase-A write tx before running Phase-B lock-free `REPEATABLE READ` snapshot compilation.
 4. **System-Generated Chart Assets & Zero Raw-Typst Escape Hatches**:
    - All visual assets are produced by data + SSR ECharts and referenced via managed `asset_id`s—never arbitrary file paths or raw Typst drawing scripts.
 5. **Native `typst-syntax` Math Validation & Multi-Page `doc_preview` Cropping**:
    - Math expressions pass a ~60-symbol 1:1 lexical normalizer and `typst_syntax::parse_math` ingestion check (with static hints for parameterized LaTeX constructs).
-   - Always-on zero-layout `#metadata("ir:start/end:#<id>")` markers let `doc_compile` and `doc_preview` share a single `(doc_id, revision)` `PagedDocument` LRU cache and support multi-page full-width region cropping.
+   - Inline-attached zero-layout `#metadata("ir:start/end:#<id>")` markers let `doc_compile` and `doc_preview` share a single `(doc_id, revision)` `PagedDocument` LRU cache and support multi-page full-width region cropping without disturbing heading `sticky: true` or `par.spacing`.
 6. **Typst 0.14 / 0.15 Alignment & PDF/UA-1 Guardrails**:
    - Server-generated short BPE-friendly IDs (`oak-42`, `jade-19`); cross-table `label` vs. `cite_key` namespace isolation; `#title()` vs. `heading(level: 1)` separation; strict missing-glyph & `meta.title`/`meta.lang` PDF/UA-1 pre-checks.
 
@@ -28,10 +28,10 @@ Agent (Markdown + @refs + structured tool calls)
    │  [1. Ingestion: DocScope + FOR UPDATE tx + pulldown-cmark + math norm/lint + universal refs]
    ▼
 PostgreSQL IR (documents + doc_blocks [sort_key, refs] + doc_citations)
-   │  [2. Transpiler: REPEATABLE READ snapshot + .typ + always-on #metadata markers + Source Map]
+   │  [2. Transpiler: REPEATABLE READ snapshot + .typ + inline #metadata markers + Source Map]
    ▼
-Typst 0.15.x Compiler (Shared PagedDocument LRU Cache)
-   │
+Typst 0.15.x Source (.typ + bundled #ir-figure / theme macros + bytes(hayagriva_yaml))
+   │  [3. Typst Compiler (Shared PagedDocument LRU Cache)]
    ▼
 PDF / HTML / SVG + Mapped Diagnostics + Cropped PNG Previews (Askama + ImageContent + JSON)
 ```
@@ -42,24 +42,24 @@ PDF / HTML / SVG + Mapped Diagnostics + Cropped PNG Previews (Askama + ImageCont
 | :--- | :--- |
 | `doc_get_outline` | Compact indented outline (`#id`, `[H1..H6]`, `label`, block/char counts) + optional `meta`/`citations` summary |
 | `doc_read` | Read blocks by `section_id` or `node_ids` in zero-loss Markdown with minimal `<!-- #<id> [k=v] -->` anchors |
-| `doc_search` | Lightweight full-text search across blocks returning matching `#node_id`s and short snippets |
-| `doc_mutate_blocks` | Insert, range-replace, delete, or move Markdown blocks (`insert` \| `replace` \| `delete` \| `move`) |
-| `doc_upsert_table` | Create or partially update (`headers`/`rows` optional on update) structured tables with `caption`, `note`, `source` |
-| `doc_upsert_figure` | Create/update captioned SSR ECharts / system-generated chart figures by managed `asset_id` with `alt` |
+| `doc_search` | Lightweight full-text search across blocks (`ILIKE` + boundary scoring) returning `#node_id`s and snippets |
+| `doc_mutate_blocks` | Insert, range-replace (with ID inheritance), delete, or move Markdown blocks (`insert` \| `replace` \| `delete` \| `move`) |
+| `doc_upsert_table` | Create or tri-state partially update (`T \| null \| undefined`) structured tables with `caption`, `note`, `source` |
+| `doc_upsert_figure` | Create or tri-state partially update captioned SSR ECharts figures by managed `asset_id` with `alt` |
 | `doc_manage_citations` | Manage PostgreSQL Hayagriva bibliography entries (`upsert` \| `list` \| `delete` \| `prune`) |
-| `doc_compile` | Two-phase meta/theme patch + lock-free Typst compile to PDF/HTML/SVG with `#node_id` diagnostics |
+| `doc_compile` | Two-phase target/meta/theme deep-merge + lock-free Typst compile to PDF/HTML/SVG with `#node_id` diagnostics |
 | `doc_preview` | Render cropped block-level (`node_ids`, including multi-page slices), section, or page PNGs (`ImageContent`) |
 
 ## 4. Protocol Index
 
 | File | Scope |
 | :--- | :--- |
-| [`document.protocol.md`](./document.protocol.md) | Root `DocumentIR` contract (`v1.3`), `meta`, `theme`, `DocScope`, PDF/UA-1 & always-on `#metadata` rules |
-| [`tools.protocol.md`](./tools.protocol.md) | Complete Request, Askama `content` micro-templates, `ImageContent`, and `structured_content` schemas for all 9 tools |
-| [`storage.protocol.md`](./storage.protocol.md) | PostgreSQL 3-table DDL, Fractional Indexing `sort_key`, universal `refs`, two-phase `doc_compile` tx, and LRU cache |
+| [`document.protocol.md`](./document.protocol.md) | Root `DocumentIR` contract (`v1.3.1`), `meta`, `theme`, `DocScope`, PDF/UA-1 & inline `#metadata` attachment rules |
+| [`tools.protocol.md`](./tools.protocol.md) | Complete Request (tri-state patch, `update_target`), Askama `content` templates, `ImageContent`, and `structured_content` |
+| [`storage.protocol.md`](./storage.protocol.md) | PostgreSQL 3-table DDL, `doc_search` `ILIKE`, Fractional Indexing, deep-merge Phase-A tx, and LRU cache |
 | [`heading.protocol.md`](./heading.protocol.md) | `heading` node contract, non-default `[outlined/numbering]` round-trip, and outline projection |
-| [`paragraph.protocol.md`](./paragraph.protocol.md) | `paragraph` node contract, `^[footnote]`, ~60-symbol math normalizer + `typst-syntax` check, and `@ref`/`@cite` |
-| [`table.protocol.md`](./table.protocol.md) | `table` node contract, partial updates, bare-table in-place upgrade, and `FigureNode` protection |
-| [`figure.protocol.md`](./figure.protocol.md) | `figure` wrapper contract, managed `asset_id` (SSR ECharts), breakable vs. unbreakable `#ir-figure`, and `alt` rules |
-| [`citations.protocol.md`](./citations.protocol.md) | `HayagrivaEntry`, `BibliographyNode`, namespace isolation, and `doc_manage_citations` |
-| [`blocks.protocol.md`](./blocks.protocol.md) | `ListNode`, `CodeBlockNode`, `MathBlockNode`, `QuoteNode`, `DividerNode`, `OutlineNode`, and `doc_mutate_blocks` |
+| [`paragraph.protocol.md`](./paragraph.protocol.md) | `paragraph` node contract, `align` (`#set par(justify: true)`), `[]` escaping, and ~60-symbol math normalizer |
+| [`table.protocol.md`](./table.protocol.md) | `table` node contract, `rows=N` preview folding (>15 rows), partial updates, and `FigureNode` protection |
+| [`figure.protocol.md`](./figure.protocol.md) | `figure` wrapper contract, managed `asset_id` (SSR ECharts), tri-state patch, and `alt` rules |
+| [`citations.protocol.md`](./citations.protocol.md) | `HayagrivaEntry`, `BibliographyNode` (Typst 0.15 multi-bib), and `doc_manage_citations` |
+| [`blocks.protocol.md`](./blocks.protocol.md) | `ListNode`, `CodeBlockNode`, `MathBlockNode`, `QuoteNode`, `DividerNode`, `OutlineNode`, and `replace` ID inheritance |

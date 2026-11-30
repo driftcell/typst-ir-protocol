@@ -12,7 +12,7 @@ Agents MUST NOT author raw `#set` or `#show` rules inside `nodes`; all global st
 
 ```ts
 export interface DocumentIR {
-  ir_version: "1.3";
+  ir_version: "1.3.1";
   /** Monotonic optimistic-concurrency revision incremented on every mutation. */
   revision: number;
   target: {
@@ -93,7 +93,7 @@ export type BlockNode =
 4. **Cross-Table Label & Citation Namespace Isolation**:
    - In Typst, `@key` resolves both block `<label>`s and bibliography `cite_key`s.
    - Block `label`s SHOULD use reserved colon namespaces (`sec:*`, `fig:*`, `tbl:*`, `eq:*`, `lst:*`), and `cite_key`s MUST NOT use those reserved prefixes.
-   - Additionally, write validation MUST enforce cross-table uniqueness between `doc_blocks.label` and `doc_citations.cite_key` to prevent Typst duplicate-label compile failures.
+   - Write validation MUST enforce cross-table uniqueness between `doc_blocks.label` and `doc_citations.cite_key`.
 5. **Clean Agent Read Surface**:
    - Server-computed fields (`refs`, `updated_rev`, `sort_key`) are omitted from Agent-facing read payloads and emitted only in `structured_content`.
 
@@ -116,7 +116,11 @@ export type BlockNode =
 1. **PDF/UA-1 Pre-Checks**: When `target.standards` includes `"pdf/ua-1"`, `doc_compile` MUST reject empty `meta.title` or `meta.lang` before invoking Typst.
 2. **Font & Missing-Glyph Guardrails**: Emit `text(lang: meta.lang, fallback: false)` (or surface missing-glyph compiler warnings mapped to `#node_id`) so missing CJK/system fonts never silently render tofu (`□`) while reporting success.
 3. Emit `#set document(...)`, theme `#set` rules, `#title()`, and `#let __ir_bib = bytes(...)` when citations exist.
-4. **Always-On Zero-Layout Preview Markers**: Always emit `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` around each block while recording the line-to-`node_id` Source Map. Because `#metadata` has zero layout impact, `doc_compile` and `doc_preview` safely share the same `(doc_id, revision)` `PagedDocument` LRU cache.
+4. **Inline-Attached Preview Markers (Zero Layout Side-Effects)**:
+   - Always emit `#metadata("ir:start:#<id>")` and `#metadata("ir:end:#<id>")` while recording the line-to-`node_id` Source Map.
+   - **NEVER** emit `ir:start` / `ir:end` as standalone blank-line blocks between paragraphs (which can interfere with `v(weak: true)` spacing collapse or heading `sticky: true` widow/orphan protection).
+   - For `HeadingNode`, emit markers tightly inside/adjacent to the heading expression; for standard blocks, wrap tightly inline (`#[#metadata("ir:start:#id")<block_expr>#metadata("ir:end:#id")]`) for 100% pixel-identical layout.
+   - Because markers are always present with zero layout impact, `doc_compile` and `doc_preview` safely share the same `(doc_id, revision)` `PagedDocument` LRU cache (PDF pipeline; HTML export uses Typst's `HtmlDocument` pipeline).
 5. Auto-append `#bibliography(__ir_bib, style: ...)` if `@cite`s exist without an explicit `BibliographyNode`.
 6. Map Typst compiler errors and layout convergence warnings back to `#node_id` via the Source Map.
 

@@ -46,25 +46,28 @@ export type TableCellInput = string | TableCell;
 
 ---
 
-## 3. Ingestion, Partial Updates & Zero-Loss Round-Trip
+## 3. Ingestion, Tri-State Updates & Zero-Loss Round-Trip
 
 1. **Simple Tables (via `doc_mutate_blocks`)**:
    - Standard GFM pipe tables (`| col1 | col2 |`) map into a bare `TableNode` (`columns` defaulted to `1fr`).
 2. **Rich / Annotated Tables (via `doc_upsert_table`)**:
    - **Compact Cell Input**: Accepts `(string | TableCell)[][]` for `headers`, `rows`, and `footers`.
-   - **Partial Metadata/Layout Updates**: When `id` is provided, `headers` and `rows` are **optional**. Agents can update `columns`, `align`, `caption`, `note`, `source`, `label`, or `breakable` in tens of tokens without resending the full table data.
+   - **Tri-State Partial Updates (`T | null | undefined`)**: When `id` is provided, `headers` and `rows` are **optional**. Omitting a field (`undefined`) preserves its stored value; passing `null` explicitly clears `caption`, `note`, `source`, `label`, or `footers`. (If all of `caption`/`note`/`source`/`label` are cleared, keep `FigureNode(caption: "")` and omit the caption line in `#ir-figure`.)
    - **In-Place Upgrade**: If `doc_upsert_table` receives an `id` pointing to a bare `TableNode` (created earlier via Markdown), the server upgrades it in-place to `FigureNode(kind: "table")` while preserving the exact `id`.
-3. **Zero-Loss `doc_read` & `replace` Guard**:
-   - `doc_read` renders `FigureNode(kind: "table")` with an explicit directive anchor and a compact Markdown pipe preview:
+3. **Zero-Loss `doc_read` (Large-Table Folding) & `replace` Guard**:
+   - `doc_read` renders `FigureNode(kind: "table")` with `rows=<N>` in `meta_tag`:
      ```markdown
-     <!-- #bolt-07 [figure:table, label=tbl:rev, cols=3, spans=true, use=doc_upsert_table] -->
-     | Metric | 2025 | 2026 |
-     | --- | --- | --- |
-     | Latency (P95) | 180 ms | 95 ms |
+     <!-- #bolt-07 [figure:table, label=tbl:rev, rows=24, cols=5, spans=true, use=doc_upsert_table] -->
+     | Metric | 2025 | 2026 | ... |
+     | --- | --- | --- | --- |
+     | Row 1 | ... | ... | ... |
+     | ... (17 rows omitted; call doc_read format="json" for full grid) |
+     | Row 24 | ... | ... | ... |
      > Caption: 2026 Quarterly Revenue
      > Note: Amounts in CNY millions.
      ```
-   - If an Agent accidentally calls `doc_mutate_blocks(op: "replace")` targeting a `FigureNode(kind: "table")`, the server MUST reject the overwrite and return: `Use doc_upsert_table to update #bolt-07`.
+   - For rich tables exceeding **15 rows**, `doc_read(format: "markdown")` renders only the **first 5 rows and last 2 rows** to protect the LLM context window while guiding Agents to use partial `doc_upsert_table` updates.
+   - If an Agent calls `doc_mutate_blocks(op: "replace")` targeting a `FigureNode(kind: "table")`, the server MUST reject the overwrite and return: `Use doc_upsert_table to update #bolt-07`.
 
 ---
 

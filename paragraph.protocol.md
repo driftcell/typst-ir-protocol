@@ -62,6 +62,9 @@ Rather than embedding Wasm LaTeX plugins (`mitex`), the ingestion pipeline:
    - Greek letters: `\alpha`..`\omega`, `\Gamma`, `\Delta`, `\Theta`, `\Lambda`, `\Sigma`, `\Phi`, `\Psi`, `\Omega` → bare Typst symbol names (`alpha`..`omega`, `Gamma`, etc.).
 2. **`typst_syntax::parse_math` Check**: Runs on every `$ ... $` span. Parameterized LaTeX constructs (`\frac{a}{b}`, `\sqrt{x}`, `\text{...}`, `\mathbb{R}`, `\begin{bmatrix}`) are NOT auto-rewritten; instead, `MATH_SYNTAX` returns a precise 1-line lint suggestion (e.g., `use (a)/(b) instead of \frac{a}{b}`, `use sqrt(x) instead of \sqrt{x}`, `use RR instead of \mathbb{R}`).
 
+### Strict Plain-Text Escaping (`escape_typst_text`)
+`escape_typst_text(s: &str)` MUST escape `\`, `#`, `$`, `*`, `_`, `` ` ``, `<`, `>`, `@`, `~`, `[`, and `]` (all prefixed with `\`) **exclusively** on `pulldown-cmark` `Event::Text` nodes—never on `Event::Math` or `Event::Code`. Escaping `[` and `]` prevents unbalanced brackets in prose (e.g. half-open intervals `(0, 1]`) from prematurely closing `#strong[...]` or `#footnote[...]` blocks.
+
 ---
 
 ## 4. `@` Reference & Citation Resolution Rules
@@ -82,3 +85,13 @@ In `doc_read(format: "markdown")`, default attributes emit only `<!-- #id -->`. 
 <!-- #jade-19 [align=center] -->
 Recent benchmarks show a 47.2% latency reduction @smith2023^[Measured on A100 clusters.].
 ```
+
+---
+
+## 6. Transpilation Rules (`ParagraphNode -> .typ`)
+
+In Typst 0.15, the `alignment` type accepts only `start | left | center | right | end` (`#align(justify)[...]` is a compile-time type error). Transpile `ParagraphNode.align` using scoped `#set` rules:
+
+- **`align: undefined`**: Emit inline content followed by a blank line.
+- **`align: "start" | "center" | "end"`**: Emit `#[#set align(<align>); <content>]` (followed by a blank line).
+- **`align: "justify"`**: Emit `#[#set par(justify: true); <content>]` (followed by a blank line).

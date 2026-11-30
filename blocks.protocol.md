@@ -101,6 +101,13 @@ export interface DocMutateBlocksInput {
 }
 ```
 
+### `replace` Anchor ID Inheritance & Comment Consumption
+- **1:1 Same-Type Replace**: When `target_ids` is `[id]` and the submitted `markdown` parses into 1 block of the same `type`, the server **MUST preserve the original `id`** in-place (incrementing `updated_rev`) whether or not the Agent kept the `<!-- #id [...] -->` header.
+  - If `<!-- #id [k=v] -->` is present, parse and apply its non-default attributes.
+  - If omitted, reset non-default attributes to standard defaults.
+  - Clients MUST NOT forge arbitrary new IDs via HTML comments.
+- **1:N or M:N Range Replace**: Any parsed block preceded by `<!-- #existing-id [...] -->` matching a compatible block in the replaced `[start_id, end_id]` range reuses `existing-id`; remaining new blocks receive fresh server-generated short IDs, accurately reported in `inserted_ids`, `updated_ids`, and `deleted_ids`.
+
 ### Safety & Validation Invariants
 - **`replace` Range Safety**: Assert `sort_key(start_id) <= sort_key(end_id)` and (when `X-Base-Revision` is set) assert every block in `[start_id, end_id]` has `updated_rev <= base_revision`. Reject if any target block is a `FigureNode`.
 - **`move` Order & Cycle Safety**: Assert `after_id` is NOT in `target_ids`, and assign new `sort_key`s strictly in the order of `target_ids`.
